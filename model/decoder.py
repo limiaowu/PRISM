@@ -87,7 +87,7 @@ class TwoWayBlock(nn.Module):
 class BoxGuidedMaskDecoder(nn.Module):
     """
     输入:
-        f_fuse      : (B, D, H, W)              已在 QSegModel 中合成 (F_fuse + T_mm')
+        f_fuse      : (B, D, H, W)              已在 PRISMModel 中合成 (F_fuse + T_mm')
         f_cnn       : (B, C_cnn, H_pix, W_pix)  CNNStem 输出
         t_seg       : (B, M, D)                 ContextQueryExtractor 输出
         bbox_norm   : (B, 4) ∈ [0, 1]           归一化 bbox (x1, y1, x2, y2)

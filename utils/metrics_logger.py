@@ -8,7 +8,7 @@
 #   - 内存/显存零占用：只是文件 I/O
 #   - 仅 rank-0 写入
 #
-# 输出文件（均在 output_dir 下）：
+# 输出文件（均在 output_dir/metrics/ 下）：
 #   train_metrics.csv  —— step, lm_loss, mask_loss, mask_loss_ema, loss, learning_rate, grad_norm
 #   val_metrics.csv    —— step, val_ciou
 # =============================================================================
@@ -33,16 +33,17 @@ class MetricsLogger:
 
     def __init__(self, output_dir: str):
         self.output_dir = output_dir
-        os.makedirs(output_dir, exist_ok=True)
-        self._train_path = os.path.join(output_dir, self.TRAIN_FILE)
-        self._val_path   = os.path.join(output_dir, self.VAL_FILE)
+        self.metrics_dir = os.path.join(output_dir, "metrics")
+        os.makedirs(self.metrics_dir, exist_ok=True)
+        self._train_path = os.path.join(self.metrics_dir, self.TRAIN_FILE)
+        self._val_path   = os.path.join(self.metrics_dir, self.VAL_FILE)
         self._ensure_header(self._train_path, self.TRAIN_FIELDS)
         self._ensure_header(self._val_path,   self.VAL_FIELDS)
 
     # ── 公开接口 ─────────────────────────────────────────────────────────
 
     def record(self, step: int, logs: Dict[str, Any]) -> None:
-        """由 QSegTrainer.log() 调用，自动路由到对应 CSV。"""
+        """由 PRISMTrainer.log() 调用，自动路由到对应 CSV。"""
         # 任意 eval_ciou_* key 都会被记录为验证指标（HF Trainer 默认前缀是 eval_）
         for k, v in logs.items():
             if k.startswith("eval_ciou_"):

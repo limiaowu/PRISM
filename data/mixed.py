@@ -9,18 +9,12 @@
 #   )
 # =============================================================================
 import math
-import os
 import random
 from typing import List, Optional
 
 from torch.utils.data import Dataset
 
-
-def _is_main() -> bool:
-    import torch.distributed as _dist
-    if _dist.is_available() and _dist.is_initialized():
-        return _dist.get_rank() == 0
-    return int(os.environ.get("LOCAL_RANK", 0)) == 0
+from utils.dist import is_main as _is_main
 
 
 class MixedDataset(Dataset):
@@ -34,17 +28,17 @@ class MixedDataset(Dataset):
     def __init__(
             self,
             datasets: List[Dataset],
-            weights: Optional[List[float]] = None,
+            oversampling_list: Optional[List[float]] = None,
             seed: int = 42,
     ):
-        assert len(datasets) > 0, "至少需要一个数据集"
-        if weights is None:
-            weights = [1.0] * len(datasets)
-        assert len(datasets) == len(weights), "datasets 和 weights 长度须一致"
+        assert len(datasets) > 0, "At least one dataset is required."
+        if oversampling_list is None:
+            oversampling_list = [1.0] * len(datasets)
+        assert len(datasets) == len(oversampling_list), "The lengths of datasets and weights must be consistent."
 
         self._datasets = datasets
         self._index_map: List[tuple] = []
-        for ds_idx, (ds, w) in enumerate(zip(datasets, weights)):
+        for ds_idx, (ds, w) in enumerate(zip(datasets, oversampling_list)):
             n = math.ceil(len(ds) * float(w))
             ds_len = len(ds)
             for i in range(n):
@@ -53,7 +47,7 @@ class MixedDataset(Dataset):
         random.Random(seed).shuffle(self._index_map)
 
         if _is_main():
-            parts = [f"{ds.__class__.__name__}×{w}" for ds, w in zip(datasets, weights)]
+            parts = [f"{ds.__class__.__name__}×{w}" for ds, w in zip(datasets, oversampling_list)]
             print(f"[MixedDataset] {' + '.join(parts)} → total {len(self._index_map)} samples")
 
     def __len__(self) -> int:

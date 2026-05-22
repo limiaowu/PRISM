@@ -1,25 +1,23 @@
 # =============================================================================
 # data/refcoco.py
-# RefCOCO / RefCOCO+ / RefCOCOg 数据集（三个共用同一格式，合并加载）.
+# RefCOCO / RefCOCO+ / RefCOCOg 数据集 (三者目录结构同构).
 #
-# 目录结构:
-#   refcoco_root/
-#     refcoco/   refs(unc).p   instances.json
-#     refcoco+/  refs(unc).p   instances.json
-#     refcocog/  refs(umd).p   instances.json
-#   coco_image_root/    ← COCO 2014 train images
+# 每个 dataset 单独实例化, 由 builder 按 configs/datasets.yaml 装配:
+#     refcoco_path/   refs(unc).p / refs(umd).p / refs(google).p
+#                     instances.json
+#     image_root/     COCO 2014 train 图像目录
 # =============================================================================
 import json
 import os
 import pickle
 import random
-from typing import List, Optional
 
 import cv2
 import numpy as np
 from pycocotools import mask as mask_utils
 
-from .base import ReferringSegBase, _is_main
+from utils.dist import is_main as _is_main
+from .base import ReferringSegBase
 from .prompts import QUESTION_TEMPLATES
 
 # refs 文件可能的命名（不同 split 标注源）
@@ -27,45 +25,43 @@ _REFS_FILE_CANDIDATES = ["refs(unc).p", "refs(umd).p", "refs(google).p"]
 
 
 class RefCOCODataset(ReferringSegBase):
-    """RefCOCO 系列加载器（refcoco / refcoco+ / refcocog 任选组合）."""
+    """单个 RefCOCO 系列数据集 (refcoco / refcoco+ / refcocog 任一)."""
 
     def __init__(
             self,
-            refcoco_root: str,
-            coco_image_root: str,
-            dataset_names: Optional[List[str]] = None,
+            refcoco_path: str,
+            image_root: str,
             split: str = "train",
             **base_kwargs,
     ):
         super().__init__(**base_kwargs)
-        if dataset_names is None:
-            dataset_names = ["refcoco", "refcoco+", "refcocog"]
+        self.refcoco_path = refcoco_path
+        self.image_root = image_root
+        self.split = split
+        self.name = os.path.basename(refcoco_path.rstrip("/\\")) or refcoco_path
 
-        for name in dataset_names:
-            self._load_one(refcoco_root, coco_image_root, name, split)
+        self._load(split)
 
         if _is_main():
             mode = "generation" if self.for_generation else "training"
-            print(f"[RefCOCO] split={split} mode={mode}: {len(self.samples)} samples "
-                  f"from {dataset_names}")
+            print(f"[RefCOCO] {self.name}/{split} mode={mode}: {len(self.samples)} samples")
 
-    def _load_one(self, root: str, image_root: str, name: str, split: str):
+    def _load(self, split: str):
         try:
-            dataset_dir = os.path.join(root, name)
             refs_file = None
             for cand in _REFS_FILE_CANDIDATES:
-                p = os.path.join(dataset_dir, cand)
+                p = os.path.join(self.refcoco_path, cand)
                 if os.path.exists(p):
                     refs_file = p
                     break
             if refs_file is None:
                 if _is_main():
-                    print(f"[RefCOCO] {name}: refs file not found, skipping")
+                    print(f"[RefCOCO] {self.name}: refs file not found in {self.refcoco_path}")
                 return
 
             with open(refs_file, "rb") as f:
                 refs = pickle.load(f)
-            with open(os.path.join(dataset_dir, "instances.json"), "r") as f:
+            with open(os.path.join(self.refcoco_path, "instances.json"), "r") as f:
                 instances = json.load(f)
 
             ann_map = {ann["id"]: ann for ann in instances["annotations"]}
@@ -80,7 +76,7 @@ class RefCOCODataset(ReferringSegBase):
                     continue
                 for sent in ref["sentences"]:
                     self.samples.append({
-                        "image_path":   os.path.join(image_root, img_info["file_name"]),
+                        "image_path":   os.path.join(self.image_root, img_info["file_name"]),
                         "description":  sent["sent"].strip(),
                         "segmentation": ann["segmentation"],
                         "image_h":      img_info["height"],
@@ -88,7 +84,7 @@ class RefCOCODataset(ReferringSegBase):
                     })
         except Exception as e:
             if _is_main():
-                print(f"[RefCOCO] Failed to load {name}: {e}")
+                print(f"[RefCOCO] Failed to load {self.name}: {e}")
 
     # ── 基类接口 ───────────────────────────────────────────────────────────
 

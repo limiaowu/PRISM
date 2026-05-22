@@ -19,7 +19,8 @@ import cv2
 import numpy as np
 from PIL import Image
 
-from .base import ReferringSegBase, _is_main
+from utils.dist import is_main as _is_main
+from .base import ReferringSegBase
 
 
 class ReasoningSegDataset(ReferringSegBase):
@@ -27,12 +28,12 @@ class ReasoningSegDataset(ReferringSegBase):
 
     def __init__(
             self,
-            root: str,
+            data_root: str,
             split: str = "train",
             **base_kwargs,
     ):
         super().__init__(**base_kwargs)
-        self.root = root
+        self.data_root = data_root
         self.split = split
         self._load_samples()
 
@@ -41,7 +42,7 @@ class ReasoningSegDataset(ReferringSegBase):
             print(f"[ReasoningSeg] split={split} mode={mode}: {len(self.samples)} samples")
 
     def _load_samples(self):
-        split_dir = Path(self.root) / self.split
+        split_dir = Path(self.data_root) / self.split
         if not split_dir.is_dir():
             if _is_main():
                 print(f"[ReasoningSeg] dir not found: {split_dir}")

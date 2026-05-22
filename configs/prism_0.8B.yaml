@@ -1,0 +1,25 @@
+# =============================================================================
+# configs/qwen_0.8B.yaml
+# Qwen3.5-0.8B backbone — 仅模型结构 + LoRA, 训练配方独立见 configs/training.yaml.
+#
+# 0.8B 关键差异 (vs 9B):
+#   - ViT 12 blocks (0-11), ViT hidden 768
+#   - LLM 24 blocks (0-23), LLM hidden 1024
+#   - tie_word_embeddings=True → PEFT 只 wrap embed_tokens, lm_head 共享更新
+# ViT/LLM 维度由 PRISMModel 从 config 自动读, 这里不写.
+# =============================================================================
+
+model:
+  qwen_model_path: /chenmei/Models/Qwen/Qwen3.5-0.8B
+  hook_layers: [ 1, 3, 6, 9, 11 ]    # ViT 12 层中浅→深 5 层
+  num_queries: 32
+  num_decoder_layers: 2
+  cnn_stem_channels: 32
+  use_iterative_refine: true                 # Eq.16-18 二次 refine 开关
+
+lora:
+  r: 64
+  alpha: 128
+  dropout: 0.05
+  # 覆盖全部 LLM 层: full_attention (q/k/v/o_proj) + GatedDeltaNet (in_proj_qkv/out_proj)
+  target_modules: [ q_proj, k_proj, v_proj, o_proj, in_proj_qkv, out_proj ]

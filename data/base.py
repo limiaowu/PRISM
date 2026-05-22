@@ -20,7 +20,6 @@
 #   - raw_image: 输出 (3, raw_image_size, raw_image_size) 拉伸后的图像 tensor,
 #     供 CNNStem 提取浅层细节特征
 # =============================================================================
-import os
 import random
 from typing import Any, Dict, List, Optional
 
@@ -36,13 +35,6 @@ SEG_TOKEN = "[SEG]"
 
 # Qwen-VL 风格的 bbox 坐标空间: 整数 [0, BBOX_COORD_SCALE]
 BBOX_COORD_SCALE = 1000
-
-
-def _is_main() -> bool:
-    import torch.distributed as _dist
-    if _dist.is_available() and _dist.is_initialized():
-        return _dist.get_rank() == 0
-    return int(os.environ.get("LOCAL_RANK", 0)) == 0
 
 
 class ReferringSegBase(Dataset):

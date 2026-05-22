@@ -78,7 +78,7 @@ class SpatialFeatureInjector(nn.Module):
             target_size: int = 64,
     ):
         super().__init__()
-        assert len(hook_layers) >= 2, "需要至少 2 层 hook (L-1 个底层 + 1 个顶层)"
+        assert len(hook_layers) >= 2, "Requires at least 2 layers of hooks (L-1 bottom layers + 1 top layer)."
         self.hook_layers = hook_layers
         self.target_size = target_size
         # 底层 L-1 个 → DWConv 注入器

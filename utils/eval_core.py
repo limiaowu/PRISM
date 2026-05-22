@@ -3,7 +3,6 @@
 # 单一评估核心函数，train.py 和 evaluate.py 共用.
 # 自动适配单卡 / 多卡（DistributedSampler + all_reduce 汇总）.
 # =============================================================================
-import os
 import time
 from typing import Dict
 
@@ -12,11 +11,7 @@ import torch.distributed as dist
 import torch.nn.functional as F
 from torch.utils.data import DataLoader, DistributedSampler
 
-
-def _is_main() -> bool:
-    if dist.is_available() and dist.is_initialized():
-        return dist.get_rank() == 0
-    return int(os.environ.get("LOCAL_RANK", 0)) == 0
+from utils.dist import is_main as _is_main
 
 
 @torch.no_grad()
@@ -37,7 +32,7 @@ def run_eval(
     在 dataset 上跑全量评估，返回 {ciou, giou, n_samples, seg_rate, elapsed}.
 
     Args:
-        model         : 已 unwrap、已 .eval() 的 QSegModel
+        model         : 已 unwrap、已 .eval() 的 PRISMModel
         dataset       : 任意 ReferringSegBase 子类
         collate_fn    : data.collate_fn（外层注入以避免循环依赖）
         mask_size     : 推理 / GT 对比时的统一分辨率
@@ -99,7 +94,7 @@ def run_eval(
 
     for batch in iter_loader:
         mm_ttids = batch.get("mm_token_type_ids")
-        outputs = model.generate_with_mask(
+        outputs = model.generate(
             input_ids=batch["input_ids"].to(device),
             attention_mask=batch["attention_mask"].to(device),
             pixel_values=batch["pixel_values"].to(device),

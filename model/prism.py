@@ -1,6 +1,7 @@
 # =============================================================================
-# model/qseg.py
-# QSegModel — Qwen3-VL-Seg 风格单塔指代分割模型.
+# model/prism.py
+# PRISMModel — Perception-Reasoning Instructed Segmentation Model.
+# Qwen3-VL-Seg 风格单塔指代分割模型.
 #
 # 数据流 (对应论文图 1 + 图 2):
 #   图像 ─→ Qwen3.5 ViT (hook 多层 {F_vis^l}) ─→ SpatialFeatureInjector ─→ F_fuse
@@ -21,7 +22,7 @@
 #                                                  Query Refinement (Eq.15-18) → Mask + IoU
 #
 # Trainable (按论文 Stage 2 规格):
-#   LLM LoRA (32 层) + [SEG] token row + SpatialFeatureInjector + T_mm projector +
+#   LLM LoRA (全部层) + [SEG] token row + SpatialFeatureInjector + T_mm projector +
 #   ContextQueryExtractor + BoxGuidedMaskDecoder + CNNStem
 #   ViT 完全冻结 (后续 ablation 可加 ViT LoRA).
 # =============================================================================
@@ -35,6 +36,7 @@ import torch.nn.functional as F
 from peft import LoraConfig, TaskType, get_peft_model
 from transformers import Qwen3_5ForConditionalGeneration
 
+from utils.dist import is_main as _is_main
 from .cnn_stem import CNNStem
 from .context_query import ContextQueryExtractor
 from .decoder import BoxGuidedMaskDecoder
@@ -42,11 +44,9 @@ from .loss import seg_loss
 from .spatial_injector import SpatialFeatureInjector
 from .vision_neck import Qwen35VisionFeatureExtractor, TmmExtractor
 
-SEG_TOKEN = "[SEG]"
-
-# 默认 LoRA 覆盖全 32 层 LLM:
-#   - 8 层 full_attention: q_proj, k_proj, v_proj, o_proj
-#   - 24 层 GatedDeltaNet: in_proj_qkv, out_proj
+# 默认 LoRA 覆盖全部 LLM 层:
+#   - full_attention 层: q_proj, k_proj, v_proj, o_proj
+#   - GatedDeltaNet 层: in_proj_qkv, out_proj
 _DEFAULT_LORA_MODULES = [
     "q_proj", "k_proj", "v_proj", "o_proj",
     "in_proj_qkv", "out_proj",
@@ -59,15 +59,11 @@ _BBOX_PATTERN = re.compile(
 _BBOX_COORD_SCALE = 1000.0
 
 
-def _is_main() -> bool:
-    import torch.distributed as _dist
-    if _dist.is_available() and _dist.is_initialized():
-        return _dist.get_rank() == 0
-    return int(os.environ.get("LOCAL_RANK", 0)) == 0
+class PRISMModel(nn.Module):
+    """PRISM —— Perception-Reasoning Instructed Segmentation Model.
 
-
-class QSegModel(nn.Module):
-    """Qwen3-VL-Seg 风格单塔指代分割模型."""
+    单塔指代分割模型, Qwen3.5 backbone + 自研 box-guided mask decoder, 无 SAM.
+    """
 
     def __init__(
             self,
@@ -106,8 +102,7 @@ class QSegModel(nn.Module):
         for param in self.qwen.model.visual.parameters():
             param.requires_grad = False
         if _is_main():
-            print("[QSeg] Vision encoder fully frozen.")
-            print(self.qwen)
+            print("[PRISM] Vision encoder fully frozen.")
 
         # ── 3. LoRA + TrainableTokens([SEG] 行) ───────────────────────────
         # tie_word_embeddings=True 时（0.8B 等小模型常见），lm_head 是 embed_tokens 的引用，
@@ -120,7 +115,7 @@ class QSegModel(nn.Module):
             if tied:
                 tt_indices = {"embed_tokens": [seg_token_idx]}
                 if _is_main():
-                    print("[QSeg] tie_word_embeddings=True, only wrapping embed_tokens.")
+                    print("[PRISM] tie_word_embeddings=True, only wrapping embed_tokens.")
             else:
                 tt_indices = {"embed_tokens": [seg_token_idx], "lm_head": [seg_token_idx]}
         lora_config = LoraConfig(
@@ -150,7 +145,7 @@ class QSegModel(nn.Module):
         # ViT hidden 从 config.vision_config 动态读 (9B=1152, 0.8B=768).
         vit_hidden = self._infer_vit_hidden()
         if _is_main():
-            print(f"[QSeg] vit_hidden = {vit_hidden}")
+            print(f"[PRISM] vit_hidden = {vit_hidden}")
         self.neck = SpatialFeatureInjector(
             hook_layers=hook_layers, in_dim=vit_hidden, embed_dim=256,
         )
@@ -160,7 +155,7 @@ class QSegModel(nn.Module):
         # 从 config 动态读 llm_hidden, 避免硬编码 4096 对其他 Qwen 尺寸失配.
         llm_hidden = self._infer_llm_hidden()
         if _is_main():
-            print(f"[QSeg] llm_hidden = {llm_hidden}")
+            print(f"[PRISM] llm_hidden = {llm_hidden}")
         self.tmm_proj = nn.Conv2d(llm_hidden, 256, kernel_size=1, bias=False)
 
         # ── 7. ContextQueryExtractor (T_seg 通路) ─────────────────────────
@@ -413,7 +408,7 @@ class QSegModel(nn.Module):
         return [x1, y1, x2, y2]
 
     @torch.no_grad()
-    def generate_with_mask(
+    def generate(
             self,
             input_ids: torch.LongTensor,
             attention_mask: torch.Tensor,
@@ -422,7 +417,7 @@ class QSegModel(nn.Module):
             raw_image: torch.Tensor,
             mm_token_type_ids: Optional[torch.Tensor] = None,
             mask_target_size: Tuple[int, int] = (1024, 1024),
-            max_new_tokens: int = 32,
+            max_new_tokens: int = 256,
             tokenizer=None,
     ) -> dict:
         """
@@ -559,13 +554,13 @@ class QSegModel(nn.Module):
         def _try_load(module, key, name):
             if key not in ckpt:
                 if _is_main():
-                    print(f"[QSeg] ckpt 缺少 {key}, {name} 保留 init.")
+                    print(f"[PRISM] Checkpoint missing {key}; {name} retains initialization.")
                 return
             try:
                 module.load_state_dict(ckpt[key])
             except RuntimeError as e:
                 if _is_main():
-                    print(f"[QSeg] {name} 结构不匹配, 跳过加载: {e}")
+                    print(f"[PRISM] {name} structure mismatch, skipping load: {e}.")
 
         _try_load(self.neck, "neck", "neck")
         _try_load(self.tmm_proj, "tmm_proj", "tmm_proj")
@@ -574,7 +569,7 @@ class QSegModel(nn.Module):
         _try_load(self.cnn_stem, "cnn_stem", "cnn_stem")
 
         if _is_main():
-            print(f"[QSeg] Loaded weights from {path}")
+            print(f"[PRISM] Loaded weights from {path}")
 
     def save_trainable(self, path: str):
         from peft import get_peft_model_state_dict
@@ -591,4 +586,4 @@ class QSegModel(nn.Module):
         }
         torch.save(state, path)
         if _is_main():
-            print(f"[QSeg] Saved weights → {path}")
+            print(f"[PRISM] Saved weights → {path}")
