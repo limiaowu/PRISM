@@ -1,16 +1,8 @@
-# =============================================================================
-# model/loss.py
-# 简化的分割复合损失: BCE + Dice + 0.5 × Focal.
-#
-# 设计:
-#   BCE 提供稳定的逐像素梯度，Dice 抗类别不平衡，Focal 挖掘难样本.
-#   去掉了原先的 Boundary-weighted BCE —— baseline 不追求边缘细节，留给后续阶段.
-# =============================================================================
 import torch
 import torch.nn.functional as F
 
 
-def seg_loss(pred: torch.Tensor, gt: torch.Tensor) -> torch.Tensor:
+def seg_loss(pred: torch.Tensor, gt: torch.Tensor, focal_weight: float) -> torch.Tensor:
     """
     Args:
         pred : (B, H, W) raw logits
@@ -24,8 +16,11 @@ def seg_loss(pred: torch.Tensor, gt: torch.Tensor) -> torch.Tensor:
     den = p.sum(dim=(-2, -1)) + gt.sum(dim=(-2, -1)) + 1e-6
     dice = (1.0 - num / den).mean()
 
+    if focal_weight == 0:
+        return bce + dice
+
     p_t = torch.exp(-bce_pp)
     alpha_t = 0.25 * gt + 0.75 * (1.0 - gt)
     focal = (alpha_t * (1.0 - p_t) ** 2.0 * bce_pp).mean()
 
-    return bce + dice + 0.5 * focal
+    return bce + dice + focal_weight * focal

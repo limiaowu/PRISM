@@ -1,42 +1,32 @@
-# =============================================================================
-# configs/training.yaml
-# 训练超参 + loss + 数据预处理尺度 + deepspeed; 跟 backbone 解耦.
-#
-# 注意: 训练 / 验证 / 评估用哪些数据集, 完全在 configs/datasets.yaml 里声明.
-# 本文件不再包含 train_datasets / val_dataset 等数据相关字段.
-#
-# 用法:
-#   bash train.sh                                            # 默认这份
-#   TRAINING=configs/training_quick.yaml bash train.sh       # 自己另写一份做 sweep
-# =============================================================================
-
-# ── 数据预处理尺度 ───────────────────────────────────────────────────────────
 data:
-  image_size: 1024    # processor max_pixels 上限 (smart_resize 保比例)
-  mask_size: 1024    # GT mask resize 目标尺寸
-  raw_image_size: 512     # CNNStem 输入分辨率 (stretch resize, 不保比例)
+  max_pixels: 1048576
+  min_pixels: 65536
+  mask_size: 1024
+  cnn_input_size: 512
 
-# ── 损失 ─────────────────────────────────────────────────────────────────────
 loss:
-  mask_loss_weight: 1.5    # mask_loss 相对 lm_loss 的权重
-  aux_loss_weight: 0.4    # 第一遍 mask (Eq.15) aux 监督权重
+  focal_weight: 0.5
+  mask_loss_weight: 2.0
+  aux_loss_weight: 0.4
+  semantic_aux_loss_weight: 0.25
 
-# ── 训练超参 ─────────────────────────────────────────────────────────────────
 training:
   num_epochs: 5
   batch_size: 16
   grad_accum: 1
   lr: 1.0e-4
+  lr_scheduler_type: linear
   warmup_steps: 500
   weight_decay: 0.0
   max_grad_norm: 1.0
   save_steps: 500
   logging_steps: 10
-  eval_steps: 500      # 0 表示禁用步级 eval, 仅 epoch 末; datasets.yaml 里所有 val 都空时 eval 自动禁用
+  eval_steps: 500
   eval_batch_size: 16
+  eval_max_new_tokens: 256
   dataloader_num_workers: 16
   gradient_checkpointing: false
+  attn_implementation: flash_attention_2
 
-# ── DeepSpeed ────────────────────────────────────────────────────────────────
 deepspeed:
   config: configs/ds_config.json

@@ -1,12 +1,3 @@
-# =============================================================================
-# data/collator.py
-# 左填充 collate_fn, 训练 / 验证 / 推理共用.
-#
-# 左填充原因:
-#   generate() 要求 batch 内所有序列右端对齐 (新 token 紧接真实内容生成);
-#   forward()  左右填充均可 (attention_mask 屏蔽 padding).
-#   统一左填充 → 训练/验证共用同一 collate 实现.
-# =============================================================================
 from typing import Dict, List
 
 import torch
@@ -40,9 +31,7 @@ def collate_fn(batch: List[Dict], pad_token_id: int = 0) -> Dict:
     out = {
         "input_ids":      torch.stack(input_ids_list),
         "attention_mask": torch.stack(attn_mask_list),
-        # pixel_values: 各样本 patch 数不同, dim-0 是 total_patches, cat 拼接
         "pixel_values":   torch.cat([x["pixel_values"] for x in batch], dim=0),
-        # image_grid_thw: 每样本 (3,) → unsqueeze → cat → (B, 3)
         "image_grid_thw": torch.cat(
             [x["image_grid_thw"].unsqueeze(0) for x in batch], dim=0,
         ),

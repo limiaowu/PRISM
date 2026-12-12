@@ -1,25 +1,3 @@
-# =============================================================================
-# data/base.py
-# 所有指代/推理分割数据集的抽象基类.
-#
-# 子类只需实现 _build_sample(idx) 返回:
-#     {
-#         "image_path": str,
-#         "question":   str,                    # user 完整 query 文本（已套模板）
-#         "answer":     str,                    # assistant 回答（含 [SEG]）
-#         "gt_mask":    np.ndarray (H, W) uint8, # 原图 binary mask
-#     }
-#
-# 基类处理:
-#   - 图像加载 + processor (Qwen smart_resize 保比例)
-#   - GT mask resize 到 mask_size × mask_size
-#   - chat template + labels（only assistant content tokens 参与 LM loss）
-#   - mm_token_type_ids 透传（M-RoPE 必需）
-#   - bbox 计算: 从 resize 后 GT mask 算 bbox, 同时注入 answer 文本 +
-#     输出 bbox_norm 字段, 供 BoxGuidedMaskDecoder 的 box prior / spatial gate
-#   - raw_image: 输出 (3, raw_image_size, raw_image_size) 拉伸后的图像 tensor,
-#     供 CNNStem 提取浅层细节特征
-# =============================================================================
 import random
 from typing import Any, Dict, List, Optional
 
@@ -29,55 +7,47 @@ import torch
 from PIL import Image
 from torch.utils.data import Dataset
 
+from utils.image_io import load_image
 from .prompts import ANSWER_TEMPLATES
 
 SEG_TOKEN = "[SEG]"
 
-# Qwen-VL 风格的 bbox 坐标空间: 整数 [0, BBOX_COORD_SCALE]
 BBOX_COORD_SCALE = 1000
+
+IGNORE_INDEX = 255
 
 
 class ReferringSegBase(Dataset):
-    """
-    所有指代分割数据集的抽象基类 (Qwen3-VL-Seg 风格, bbox + raw_image 始终启用).
-    """
+    """Build multimodal prompts, box targets and aligned binary masks."""
 
     def __init__(
             self,
             processor,
-            image_size: int = 1024,
             mask_size: int = 1024,
             for_generation: bool = False,
             seg_token_idx: Optional[int] = None,
-            raw_image_size: int = 512,
+            cnn_input_size: int = 512,
     ):
         super().__init__()
         self.processor = processor
-        self.image_size = image_size
         self.mask_size = mask_size
         self.for_generation = for_generation
         self.seg_token_idx = seg_token_idx
-        self.raw_image_size = raw_image_size
-        self.samples: List[Any] = []  # 子类填充
+        self.cnn_input_size = cnn_input_size
+        self.samples: List[Any] = []
 
     def __len__(self) -> int:
         return len(self.samples)
 
-    # ── 子类必须实现 ───────────────────────────────────────────────────────
-
     def _build_sample(self, idx: int) -> Dict[str, Any]:
-        """返回 image_path / question / answer / gt_mask 四个字段."""
+        """Return the image path, question, answer and ground-truth mask."""
         raise NotImplementedError
-
-    # ── 通用 __getitem__ ───────────────────────────────────────────────────
 
     def __getitem__(self, idx: int) -> Dict[str, Any]:
         sample = self._build_sample(idx)
 
-        # ── 加载图像 ─────────────────────────────────────────────────────
-        image = Image.open(sample["image_path"]).convert("RGB")
+        image = load_image(sample["image_path"])
 
-        # ── GT mask resize ───────────────────────────────────────────────
         gt_mask = sample["gt_mask"]
         if gt_mask.shape != (self.mask_size, self.mask_size):
             gt_mask = cv2.resize(
@@ -87,13 +57,11 @@ class ReferringSegBase(Dataset):
             )
         gt_mask_tensor = torch.from_numpy(gt_mask).float()
 
-        # ── bbox: 从 resize 后 GT mask 计算, 注入 answer 文本 ─────────────
         bbox_norm, bbox_text = self._compute_bbox(gt_mask)
         sample["answer"] = random.choice(ANSWER_TEMPLATES).format(
             bbox_str=bbox_text,
         )
 
-        # ── Chat template ────────────────────────────────────────────────
         messages = [
             {
                 "role": "user",
@@ -119,12 +87,10 @@ class ReferringSegBase(Dataset):
                 add_generation_prompt=False, enable_thinking=False,
             )
 
-        # ── Processor (smart_resize 保比例) ──────────────────────────────
         inputs = self.processor(
             text=[text],
             images=[image],
             return_tensors="pt",
-            max_pixels=self.image_size * self.image_size,
         )
 
         input_ids = inputs["input_ids"].squeeze(0)
@@ -148,18 +114,10 @@ class ReferringSegBase(Dataset):
             item["mm_token_type_ids"] = inputs["mm_token_type_ids"].squeeze(0)
         return item
 
-    # ── bbox 工具 ──────────────────────────────────────────────────────────
-
     def _compute_bbox(self, gt_mask: np.ndarray):
-        """
-        从 (mask_size, mask_size) binary mask 算 bbox.
-        若 mask 全空, 退化为全图 [0, 1, 0, 1] (gate 退化成全 1).
-        Returns:
-            bbox_norm : list[float] [x1, y1, x2, y2] ∈ [0, 1]
-            bbox_text : str  Qwen-VL 风格整数列表 "[x1, y1, x2, y2]"
-        """
+        """Return normalized xyxy and its 0-1000 answer representation."""
         H, W = gt_mask.shape
-        ys, xs = np.where(gt_mask > 0)
+        ys, xs = np.where((gt_mask > 0) & (gt_mask != IGNORE_INDEX))
         if len(xs) == 0:
             bbox_norm = [0.0, 0.0, 1.0, 1.0]
         else:
@@ -171,28 +129,15 @@ class ReferringSegBase(Dataset):
         return bbox_norm, bbox_text
 
     def _build_raw_image(self, pil_image: Image.Image) -> torch.Tensor:
-        """
-        PIL 图像 → (3, raw_image_size, raw_image_size) tensor ∈ [0, 1].
-        注意: 直接拉伸 (不保比例), 与 GT mask 的处理一致, 空间上对齐.
-        """
+        """Stretch the image to the square canvas used for mask supervision."""
         img = pil_image.resize(
-            (self.raw_image_size, self.raw_image_size), Image.BILINEAR,
+            (self.cnn_input_size, self.cnn_input_size), Image.BILINEAR,
         )
-        arr = np.asarray(img, dtype=np.float32) / 255.0    # (H, W, 3)
+        arr = np.asarray(img, dtype=np.float32) / 255.0
         return torch.from_numpy(arr).permute(2, 0, 1).contiguous()
 
-    # ── labels 构建 ────────────────────────────────────────────────────────
-
     def _build_labels(self, input_ids: torch.Tensor) -> torch.Tensor:
-        """
-        只标 assistant content 部分（含 <|im_end|>），其余 -100.
-
-        重要: 跳过 <|im_start|>assistant\\n 这 3 个 header token —— 它们是 chat template
-        在 inference 时由 add_generation_prompt=True 自动注入的固定前缀, 模型不需要学习
-        预测它们; 更关键的是, forward() 用 labels!=-100 提取 context hidden states, 若
-        包含 header 位置, 训练 context 序列会比推理多 3 个 header hidden state, 训练/
-        推理结构不一致.
-        """
+        """Exclude the assistant header from both supervision and context pooling."""
         labels = input_ids.clone()
         labels[:] = -100
         if self.for_generation:

@@ -1,26 +1,8 @@
-# =============================================================================
-# configs/datasets.yaml
-# 数据集自描述配置: 每个数据集一个 block, 包含路径 + 训练/验证/评估角色.
-#
-# 字段:
-#   class:         路由到 data/builder.py 的 DATASET_CLASSES 表里的哪个 Python 类
-#   <路径字段>:    该 class 构造函数需要的路径; 字段名直接对应类 __init__ kwargs
-#                  (refcoco: refcoco_path + image_root; reasoning_seg: data_root)
-#   train:         训练用 split 列表; 空 list 表示不参与训练
-#   oversampling:  仅在 train 非空时生效, 训练时多数据集混合的过采样比例 (scalar)
-#   val:           in-training 验证 split 列表; 多个数据集会被 ConcatDataset 拼接
-#                  评估为整体 cIoU/gIoU; 空 list 表示该数据集不进 in-training val
-#   eval:          evaluate.py 默认评估的 split 列表 (per-split 单独评估, 不拼接)
-#
-# 新增数据集:
-#   - 同 class : 加一个 block 即可, 无需改代码
-#   - 新 class : 在 data/builder.py 的 DATASET_CLASSES 注册表里加一项
-# =============================================================================
-
 refcoco:
   class: refcoco
-  refcoco_path: /chenmei/Datasets/refcoco/refcoco        # 含 refs(*).p + instances.json
-  image_root: /chenmei/Datasets/coco/train2014         # COCO train2014 图像目录
+  refcoco_path: datasets/refcoco/refcoco
+  image_root: datasets/coco/train2014
+  split_by: unc
   train: [ train ]
   oversampling: 1.0
   val: [ val ]
@@ -28,8 +10,9 @@ refcoco:
 
 refcoco+:
   class: refcoco
-  refcoco_path: /chenmei/Datasets/refcoco/refcoco+
-  image_root: /chenmei/Datasets/coco/train2014
+  refcoco_path: datasets/refcoco/refcoco+
+  image_root: datasets/coco/train2014
+  split_by: unc
   train: [ train ]
   oversampling: 1.0
   val: [ ]
@@ -37,8 +20,9 @@ refcoco+:
 
 refcocog:
   class: refcoco
-  refcoco_path: /chenmei/Datasets/refcoco/refcocog
-  image_root: /chenmei/Datasets/coco/train2014
+  refcoco_path: datasets/refcoco/refcocog
+  image_root: datasets/coco/train2014
+  split_by: umd
   train: [ train ]
   oversampling: 1.0
   val: [ ]
@@ -46,8 +30,8 @@ refcocog:
 
 reasoning_seg:
   class: reasoning_seg
-  data_root: /chenmei/Datasets/ReasoningSeg
-  train: [ ]
-  oversampling: 1.0
+  data_root: datasets/ReasoningSeg
+  train: [ train ]
+  oversampling: 100.0
   val: [ ]
   eval: [ val, test ]

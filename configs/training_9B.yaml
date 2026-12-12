@@ -1,0 +1,32 @@
+data:
+  max_pixels: 1048576
+  min_pixels: 65536
+  mask_size: 1024
+  cnn_input_size: 512
+
+loss:
+  focal_weight: 0.5
+  mask_loss_weight: 2.0
+  aux_loss_weight: 0.4
+  semantic_aux_loss_weight: 0.25
+
+training:
+  num_epochs: 5
+  batch_size: 8
+  grad_accum: 2
+  lr: 1.0e-4
+  lr_scheduler_type: linear
+  warmup_steps: 500
+  weight_decay: 0.0
+  max_grad_norm: 1.0
+  save_steps: 500
+  logging_steps: 10
+  eval_steps: 500
+  eval_batch_size: 8
+  eval_max_new_tokens: 256
+  dataloader_num_workers: 16
+  gradient_checkpointing: true
+  attn_implementation: flash_attention_2
+
+deepspeed:
+  config: configs/ds_config.json

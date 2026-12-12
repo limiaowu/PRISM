@@ -1,15 +1,3 @@
-# =============================================================================
-# model/box_prior.py
-# Box prior 工具集 (Qwen3-VL-Seg 论文 §3.2.2 + §3.2.3).
-#
-# 实现:
-#   FourierPositionEncoding   γ(v) NeRF 风格 sin/cos 编码
-#   BoxFourierEncoder         Eq.8   E_box = γ(x1)⊕γ(y1)⊕γ(0.2·log w + 0.5)
-#                                          ⊕γ(0.2·log h + 0.5)
-#   BoxQueryFusion            Eq.9   Q_seg^(0) = LN(MLP_box(E_box) + W_seg·T_seg)
-#   SoftSpatialGate           Eq.12  M(x,y) = σ(α(x-x₁'))·σ(α(x₂'-x))
-#                                          ·σ(α(y-y₁'))·σ(α(y₂'-y))   α=20
-# =============================================================================
 import math
 from typing import Tuple
 
@@ -18,12 +6,7 @@ import torch.nn as nn
 
 
 class FourierPositionEncoding(nn.Module):
-    """
-    NeRF 风格 Fourier PE: γ(v) = [sin(f_k·v), cos(f_k·v)]_{k=0..K-1}.
-
-    freqs 在对数轴均匀分布: f_k = π · 2^k, k=0..num_freqs-1.
-    输入 v ∈ [0, 1] 时, 最高频率 π·2^(K-1) 提供精细分辨率.
-    """
+    """Encode scalar coordinates at powers-of-two frequencies."""
 
     def __init__(self, num_freqs: int = 10):
         super().__init__()
@@ -41,12 +24,7 @@ class FourierPositionEncoding(nn.Module):
 
 
 class BoxFourierEncoder(nn.Module):
-    """
-    Eq.8: E_box = γ(x1) ⊕ γ(y1) ⊕ γ(0.2·log w + 0.5) ⊕ γ(0.2·log h + 0.5).
-
-    bbox 归一化到 [0, 1]^4 (x1, y1, x2, y2).
-    log 变换增强对尺度变化的鲁棒性.
-    """
+    """Encode the top-left corner and scaled log width and height."""
 
     def __init__(self, num_freqs: int = 10):
         super().__init__()
@@ -69,12 +47,7 @@ class BoxFourierEncoder(nn.Module):
 
 
 class BoxQueryFusion(nn.Module):
-    """
-    Eq.9: Q_seg^(0) = LN(MLP_box(E_box) + W_seg · T_seg).
-
-    box prior 通过 MLP_box 映射到 embed_dim 后, 按 broadcast 加到每个 query.
-    W_seg 是 t_seg 的线性投影 (in/out dim 都是 embed_dim, 因为 t_seg 已 project).
-    """
+    """Add a shared box embedding to the projected queries before normalization."""
 
     def __init__(
             self,
@@ -93,28 +66,14 @@ class BoxQueryFusion(nn.Module):
         self.norm = nn.LayerNorm(embed_dim)
 
     def forward(self, bbox: torch.Tensor, t_seg: torch.Tensor) -> torch.Tensor:
-        """
-        Args:
-            bbox  : (B, 4)  归一化 [0,1] bbox
-            t_seg : (B, M, D)  来自 ContextQueryExtractor 等的 query 张量
-        Returns:
-            Q_seg^(0): (B, M, D)
-        """
-        # bbox 必须用 fp32 算 log 稳定, 然后 cast 回 t_seg.dtype
-        e_box = self.box_encoder(bbox.float()).to(t_seg.dtype)   # (B, 4·PE)
-        box_emb = self.mlp_box(e_box).unsqueeze(1)               # (B, 1, D)
-        return self.norm(box_emb + self.w_seg(t_seg))            # (B, M, D)
+        """Broadcast one box per image across the query dimension."""
+        e_box = self.box_encoder(bbox.float()).to(t_seg.dtype)
+        box_emb = self.mlp_box(e_box).unsqueeze(1)
+        return self.norm(box_emb + self.w_seg(t_seg))
 
 
 class SoftSpatialGate(nn.Module):
-    """
-    Eq.12: M(x,y) = σ(α(x-x₁')) · σ(α(x₂'-x)) · σ(α(y-y₁')) · σ(α(y₂'-y))
-
-    box 先按 expand=0.15 (15%) 扩大边界, 容忍定位误差.
-    α=20 配合归一化坐标 [0,1] → 过渡带宽约 1/20=0.05, 即 5% 图宽.
-
-    所有计算用 fp32 (sigmoid 在 bf16 下数值精度差), 输出后 cast 回 caller dtype.
-    """
+    """Multiply four soft edge functions to obtain the spatial box prior."""
 
     def __init__(self, alpha: float = 20.0, expand: float = 0.15):
         super().__init__()
@@ -123,7 +82,7 @@ class SoftSpatialGate(nn.Module):
 
     @torch.no_grad()
     def _expand_box(self, bbox: torch.Tensor) -> torch.Tensor:
-        """(B, 4) bbox → expand 后的 (B, 4), clamp 到 [0, 1]."""
+        """Expand about the box center and clip to the image bounds."""
         x1, y1, x2, y2 = bbox.unbind(dim=-1)
         w, h = (x2 - x1), (y2 - y1)
         half = self.expand / 2.0
@@ -135,13 +94,7 @@ class SoftSpatialGate(nn.Module):
         ], dim=-1)
 
     def forward(self, bbox: torch.Tensor, hw: Tuple[int, int]) -> torch.Tensor:
-        """
-        Args:
-            bbox : (B, 4) 归一化 [0,1]
-            hw   : 输出 (H, W) 像素分辨率
-        Returns:
-            gate : (B, 1, H, W) ∈ (0, 1), fp32
-        """
+        """Return a float32 map of shape (batch, 1, height, width)."""
         H, W = hw
         device = bbox.device
         bbox = bbox.float()
@@ -152,7 +105,7 @@ class SoftSpatialGate(nn.Module):
         ys = torch.linspace(0.0, 1.0, H, device=device, dtype=torch.float32)
         xs = torch.linspace(0.0, 1.0, W, device=device, dtype=torch.float32)
         gy, gx = torch.meshgrid(ys, xs, indexing="ij")
-        gx = gx.unsqueeze(0)   # (1, H, W)
+        gx = gx.unsqueeze(0)
         gy = gy.unsqueeze(0)
 
         a = self.alpha
@@ -160,4 +113,4 @@ class SoftSpatialGate(nn.Module):
                 torch.sigmoid(a * (x2 - gx)) *
                 torch.sigmoid(a * (gy - y1)) *
                 torch.sigmoid(a * (y2 - gy)))
-        return gate.unsqueeze(1)  # (B, 1, H, W)
+        return gate.unsqueeze(1)

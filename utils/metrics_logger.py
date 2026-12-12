@@ -1,17 +1,3 @@
-# =============================================================================
-# utils/metrics_logger.py
-# 训练指标 CSV 记录器
-#
-# 设计原则：
-#   - 追加写入（append mode），断点续训不会覆盖历史记录
-#   - 每次写入后立即 flush，进程中断不丢数据
-#   - 内存/显存零占用：只是文件 I/O
-#   - 仅 rank-0 写入
-#
-# 输出文件（均在 output_dir/metrics/ 下）：
-#   train_metrics.csv  —— step, lm_loss, mask_loss, mask_loss_ema, loss, learning_rate, grad_norm
-#   val_metrics.csv    —— step, val_ciou
-# =============================================================================
 import csv
 import os
 from typing import Any, Dict
@@ -22,12 +8,10 @@ class MetricsLogger:
     TRAIN_FILE = "train_metrics.csv"
     VAL_FILE   = "val_metrics.csv"
 
-    # 字段顺序决定 CSV 列顺序
     TRAIN_FIELDS = ["step", "lm_loss", "mask_loss", "mask_loss_ema",
                     "loss", "learning_rate", "grad_norm"]
     VAL_FIELDS   = ["step", "val_ciou"]
 
-    # log() 里哪些 key 属于训练指标
     _TRAIN_KEYS = {"lm_loss", "mask_loss", "mask_loss_ema",
                    "loss", "learning_rate", "grad_norm"}
 
@@ -40,11 +24,8 @@ class MetricsLogger:
         self._ensure_header(self._train_path, self.TRAIN_FIELDS)
         self._ensure_header(self._val_path,   self.VAL_FIELDS)
 
-    # ── 公开接口 ─────────────────────────────────────────────────────────
-
     def record(self, step: int, logs: Dict[str, Any]) -> None:
-        """由 PRISMTrainer.log() 调用，自动路由到对应 CSV。"""
-        # 任意 eval_ciou_* key 都会被记录为验证指标（HF Trainer 默认前缀是 eval_）
+        """Append scalar training and validation metrics."""
         for k, v in logs.items():
             if k.startswith("eval_ciou_"):
                 self._append(self._val_path, self.VAL_FIELDS, {
@@ -60,11 +41,9 @@ class MetricsLogger:
                 row[k] = "" if v is None else round(float(v), 6)
             self._append(self._train_path, self.TRAIN_FIELDS, row)
 
-    # ── 内部方法 ─────────────────────────────────────────────────────────
-
     @staticmethod
     def _ensure_header(path: str, fields: list) -> None:
-        """若文件不存在则写表头；已存在则直接追加（断点续训不重置）。"""
+        """Preserve history across resumed runs."""
         if not os.path.exists(path):
             with open(path, "w", newline="") as f:
                 csv.DictWriter(f, fieldnames=fields).writeheader()

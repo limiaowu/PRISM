@@ -1,13 +1,3 @@
-# =============================================================================
-# data/mixed.py
-# 多数据集混合器，按指定权重拼接多个 Dataset.
-#
-# 示例（RefCOCO 1× + ReasoningSeg 5×，过采样到大致接近规模）:
-#   MixedDataset(
-#       datasets=[refcoco_ds, reasoning_ds],
-#       weights=[1.0, 5.0],
-#   )
-# =============================================================================
 import math
 import random
 from typing import List, Optional
@@ -18,12 +8,7 @@ from utils.dist import is_main as _is_main
 
 
 class MixedDataset(Dataset):
-    """
-    将多个 Dataset 按权重拼接.
-
-    每个 dataset 的样本数为 ceil(len(ds) × weight)，权重 > 1 时循环过采样.
-    Trainer 后续会再 shuffle，这里的初始打乱仅为让不同数据集样本交错.
-    """
+    """Repeat each dataset according to its sampling rate, rounding up."""
 
     def __init__(
             self,

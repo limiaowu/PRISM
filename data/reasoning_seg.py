@@ -1,30 +1,18 @@
-# =============================================================================
-# data/reasoning_seg.py
-# LISA ReasoningSeg 数据集.
-#
-# 目录结构:
-#   root/{train,val,test}/image_*.jpg + image_*.json
-#
-# JSON 字段:
-#   "text":        str 或 [str, ...]
-#   "is_sentence": bool
-#   "shapes":      [{"label": "target"/"ignore", "shape_type": "polygon",
-#                    "points": [[x,y], ...]}, ...]
-# =============================================================================
 import json
 import random
 from pathlib import Path
 
 import cv2
 import numpy as np
-from PIL import Image
 
 from utils.dist import is_main as _is_main
-from .base import ReferringSegBase
+from utils.image_io import exif_size
+from .base import IGNORE_INDEX, ReferringSegBase
+from .prompts import QUESTION_TEMPLATES, SENTENCE_TEMPLATES
 
 
 class ReasoningSegDataset(ReferringSegBase):
-    """LISA ReasoningSeg 数据集."""
+    """Load ReasonSeg images and polygon annotations."""
 
     def __init__(
             self,
@@ -44,19 +32,12 @@ class ReasoningSegDataset(ReferringSegBase):
     def _load_samples(self):
         split_dir = Path(self.data_root) / self.split
         if not split_dir.is_dir():
-            if _is_main():
-                print(f"[ReasoningSeg] dir not found: {split_dir}")
-            return
+            raise FileNotFoundError(split_dir)
 
         for json_path in sorted(split_dir.glob("*.json")):
             img_path = json_path.with_suffix(".jpg")
-            if not img_path.exists():
-                continue
-            try:
-                with open(json_path, "r", encoding="utf-8") as f:
-                    ann = json.load(f)
-            except Exception:
-                continue
+            with open(json_path, "r", encoding="utf-8") as f:
+                ann = json.load(f)
 
             shapes = ann.get("shapes", [])
             if not any(s.get("label") == "target" for s in shapes):
@@ -68,33 +49,49 @@ class ReasoningSegDataset(ReferringSegBase):
                 continue
 
             self.samples.append({
-                "image_path": str(img_path),
-                "texts":      texts,
-                "shapes":     shapes,
+                "image_path":  str(img_path),
+                "texts":       texts,
+                "shapes":      shapes,
+                "is_sentence": bool(ann.get("is_sentence", False)),
             })
 
-    # ── 基类接口 ───────────────────────────────────────────────────────────
+    @staticmethod
+    def _render_mask(shapes, h: int, w: int) -> np.ndarray:
+        """Draw large polygons first so smaller ignore regions remain void (255)."""
+        polys = []
+        for s in shapes:
+            label = str(s.get("label", "")).lower()
+            if "flag" == label:
+                continue
+            pts = np.array(s["points"], dtype=np.int32).reshape(1, -1, 2)
+            tmp = np.zeros((h, w), dtype=np.uint8)
+            cv2.fillPoly(tmp, pts, 1)
+            polys.append((int(tmp.sum()), pts, IGNORE_INDEX if "ignore" in label else 1))
+
+        mask = np.zeros((h, w), dtype=np.uint8)
+        for _, pts, value in sorted(polys, key=lambda x: x[0], reverse=True):
+            cv2.polylines(mask, pts, isClosed=True, color=value, thickness=1)
+            cv2.fillPoly(mask, pts, value)
+        return mask
 
     def _build_sample(self, idx: int) -> dict:
         raw = self.samples[idx]
 
-        # 仅读图像尺寸（PIL 的 .size 只解析 header，不解码像素）
-        with Image.open(raw["image_path"]) as img:
-            w, h = img.size
+        w, h = exif_size(raw["image_path"])
 
-        gt_mask = np.zeros((h, w), dtype=np.uint8)
-        for shape in raw["shapes"]:
-            if shape.get("label") != "target":
-                continue
-            pts = np.array(shape["points"], dtype=np.int32).reshape(-1, 2)
-            cv2.fillPoly(gt_mask, [pts], 1)
+        mask = self._render_mask(raw["shapes"], h, w)
+        if self.for_generation:
+            gt_mask = mask
+        else:
+            gt_mask = (mask == 1).astype(np.uint8)
 
-        # ReasoningSeg 的文本本身就是 query，不再套模板
-        question = random.choice(raw["texts"])
+        text = random.choice(raw["texts"]).strip()
+        pool = SENTENCE_TEMPLATES if raw["is_sentence"] else QUESTION_TEMPLATES
+        question = random.choice(pool).format(description=text)
 
         return {
             "image_path": raw["image_path"],
             "question":   question,
-            "answer":     "",   # 由 base 根据 bbox 重写, 此处占位
+            "answer":     "",
             "gt_mask":    gt_mask,
         }
